@@ -5,6 +5,7 @@ import pycalib
 import multiprocessing
 import itertools
 from tqdm.auto import tqdm
+from scipy.optimize import least_squares
 
 def undistort_inplace(df, cid, camera_matrix, dist_coeffs, *, key_cid='camera', key_x='x', key_y='y'):
     """
@@ -51,8 +52,22 @@ def triangulate(df, P, cid1, cid2, *, reproj_th=10, primary_key=['frame', 'label
     X = cv2.triangulatePoints(P[cid1], P[cid2], p1.T, p2.T)
     X = X / X[3]
 
-    # Reproject to all cameras
+    # Reproject to all cameras (un-normalized; the 3rd row is each camera's depth)
     x = np.einsum('cij,jp->cip', P, X)
+
+    # Cheirality check: discard points that are not in front of BOTH triangulating views.
+    # (An all-behind pair, e.g. two opposite-facing cameras in a 360-degree rig, is a
+    # normal occurrence -- not an error -- so we don't raise, just contribute nothing.)
+    front = (x[cid1, 2, :] > 0) & (x[cid2, 2, :] > 0)
+    d = d[front].reset_index(drop=True)
+    X = X[:, front]
+    x = x[:, :, front]
+
+    if len(d) == 0:
+        for col in ['X', 'Y', 'Z', 'reproj', 'outliers', 'inliers', 'n_outliers', 'n_inliers']:
+            d[col] = []
+        return d.convert_dtypes()
+
     x = x / x[:,2:3,:]
 
     # Merge the other 2D observation by left-outer-join on frame and keypoint
@@ -125,16 +140,32 @@ def triangulate_wrapper(x):
     df, P, c1, c2, reproj_th, primary_key, key_cid, key_x, key_y = x
     return triangulate(df, P, c1, c2, reproj_th=reproj_th, primary_key=primary_key, key_cid=key_cid, key_x=key_x, key_y=key_y)
 
+def reprojection_error_1pt_nview(pt3d, pt2d, P, weight=None):
+    pt3dh = np.append(pt3d.flatten(), 1.0)
+    p = np.einsum('ijk,k->ij', P, pt3dh)
+    p = p / p[:,2:3]
+    e = p[:,:2] - pt2d
 
-def triangulate_inliers(df_undistorted, X, P, *, primary_key=['frame', 'label'], key_cid='camera', key_x='x', key_y='y'):
+    if weight is not None:
+        e = e * weight[:,None]
+
+    return e.flatten()
+
+def triangulate_inliers(df_undistorted, X, P, *, primary_key=['frame', 'label'], key_cid='camera', key_x='x', key_y='y', bundle_adjustment=False, key_w=None):
     inliers = X[primary_key + ['inliers']]
     df = pd.merge(df_undistorted, inliers, how='inner', on=primary_key)
 
     for c in sorted(df[key_cid].unique()):
         idx = np.array([(c in i and c == j) for i,j in zip(df['inliers'].to_list(), df[key_cid].to_list())])
         dfc = df.loc[idx]
-        df = pd.merge(df, dfc[primary_key+[key_x, key_y]], how='left', on=primary_key, suffixes=['', f'_{c}'])
-    df = df.drop(columns=[key_x, key_y, key_cid])
+        if key_w is None:
+            df = pd.merge(df, dfc[primary_key+[key_x, key_y]], how='left', on=primary_key, suffixes=['', f'_{c}'])
+        else:
+            df = pd.merge(df, dfc[primary_key+[key_x, key_y, key_w]], how='left', on=primary_key, suffixes=['', f'_{c}'])
+    if key_w is None:
+        df = df.drop(columns=[key_x, key_y, key_cid])
+    else:
+        df = df.drop(columns=[key_x, key_y, key_cid, key_w])
     df = df.drop_duplicates(primary_key)
     df = df.sort_values(primary_key)
 
@@ -148,16 +179,69 @@ def triangulate_inliers(df_undistorted, X, P, *, primary_key=['frame', 'label'],
             pt2d.append(p.to_numpy())
         pt2d = np.array(pt2d) # Nc x Np x 2
         pt3d = pycalib.calib.triangulate_Npts(pt2d, Pg)
+        if bundle_adjustment:
+            if key_w is None:
+                weights = np.ones(len(inliers))
+            else:
+                weights = []
+                for c in inliers:
+                    w = d[f'{key_w}_{c}']
+                    weights.append(w.to_numpy())
+                weights = np.array(weights).flatten() # Nc
+#            weights = None
+#            weights = np.ones(len(inliers))
+            for i in range(pt2d.shape[1]):
+                p2 = pt2d[:,i,:]
+                p3 = pt3d[i].flatten()
+                assert p3.shape == (3,), p3
+                res = least_squares(reprojection_error_1pt_nview, p3, verbose=False, ftol=1e-4, method='trf', loss='linear', args=(p2, Pg, weights))
+                pt3d[i] = res['x'].flatten()
         d[['X', 'Y', 'Z']] = pt3d
         df_all.append(d)
     df = pd.concat(df_all).sort_values(primary_key)
     df = pd.merge(X, df[primary_key+['X','Y','Z']], how='inner', on=primary_key, suffixes=['', '_in'])
     return df
 
+def _triangulate_pairs(df, P, pairs, *, nproc, reproj_th, re_triangulate, bundle_adjustment, show_pbar, primary_key, key_cid, key_x, key_y, key_w, distorted, camera_matrix, dist_coeffs):
+    """Shared core of triangulate_consensus() / triangulate_ransac(): triangulate
+    every point visible in each of the given camera `pairs`, merge the per-point
+    best (highest inlier count) result across pairs, and optionally re-triangulate
+    using all of that point's identified inlier cameras."""
 
-def triangulate_consensus(df, P, *, nproc=0, reproj_th=10, re_triangulate=True, show_pbar=True, primary_key=['frame', 'label'], key_cid='camera', key_x='x', key_y='y', distorted=False, camera_matrix=None, dist_coeffs=None):
+    cids = df[key_cid].unique()
+    if distorted:
+        df = df.copy()
+        assert camera_matrix is not None and dist_coeffs is not None, 'camera_matrix and dist_coeffs must be provided'
+        for c in cids:
+            undistort_inplace(df, c, camera_matrix[c], dist_coeffs[c])
+
+    if key_w is not None:
+        dfw = df[primary_key+[key_cid, key_x, key_y, key_w]].copy()
+
+    df = df[primary_key+[key_cid, key_x, key_y]].copy()
+
+    # two-view triangulation in parallel
+    p = multiprocessing.Pool(multiprocessing.cpu_count() if nproc <= 0 else nproc)
+    args = [(df, P, c1, c2, reproj_th, primary_key, key_cid, key_x, key_y) for c1, c2 in pairs]
+    dfs = []
+    for d in tqdm(p.imap_unordered(triangulate_wrapper, args), total=len(args), disable=not show_pbar):
+        dfs.append(d)
+    p.close()
+    p.join()
+
+    # merge results
+    X = merge(dfs, primary_key=primary_key)
+
+    # re-triangulation using all inliers
+    if re_triangulate or bundle_adjustment:
+        X = triangulate_inliers(df if key_w is None else dfw, X, P, primary_key=primary_key, key_cid=key_cid, key_x=key_x, key_y=key_y, bundle_adjustment=bundle_adjustment, key_w=key_w)
+
+    return X, df
+
+
+def triangulate_consensus(df, P, *, nproc=0, reproj_th=10, re_triangulate=True, bundle_adjustment=False, show_pbar=True, primary_key=['frame', 'label'], key_cid='camera', key_x='x', key_y='y', key_w=None, distorted=False, camera_matrix=None, dist_coeffs=None):
     """
-    Robust n-view triangulation
+    Robust n-view triangulation, trying every possible camera pair.
 
     Parameters
     ----------
@@ -171,6 +255,8 @@ def triangulate_consensus(df, P, *, nproc=0, reproj_th=10, re_triangulate=True, 
         reprojection error threshold
     re_triangulate: Bool
         do final triangulation using identified inliers
+    bundle_adjustment: Bool
+        do bundle adjustment to minimize reprojection errors (implies re_triangulate)
     show_pbar: Bool
         show progress bar
     primary_key: list of str
@@ -181,6 +267,8 @@ def triangulate_consensus(df, P, *, nproc=0, reproj_th=10, re_triangulate=True, 
         column name of x
     key_y: str
         column name of y
+    key_w: str
+        colum name of weighting factor of each 2D point for scaling its reprojection error
     distorted: Bool
         do undistortion before triangulation (requires camera_matrix and dist_coeffs)
     camera_matrix: numpy.array
@@ -196,32 +284,150 @@ def triangulate_consensus(df, P, *, nproc=0, reproj_th=10, re_triangulate=True, 
         undistorted 2D points with columns [primary_key, key_cid, key_x, key_y]
     """
 
-    df = df[primary_key+[key_cid, key_x, key_y]].copy()
+    cids = sorted(df[key_cid].unique())
+    pairs = list(itertools.combinations(cids, 2))
 
-    cids = df[key_cid].unique()
-    if distorted:
-        df = df.copy()
-        assert camera_matrix is not None and dist_coeffs is not None, 'camera_matrix and dist_coeffs must be provided'
-        for c in cids:
-            undistort_inplace(df, c, camera_matrix[c], dist_coeffs[c])
+    return _triangulate_pairs(df, P, pairs, nproc=nproc, reproj_th=reproj_th, re_triangulate=re_triangulate,
+                               bundle_adjustment=bundle_adjustment, show_pbar=show_pbar, primary_key=primary_key,
+                               key_cid=key_cid, key_x=key_x, key_y=key_y, key_w=key_w, distorted=distorted,
+                               camera_matrix=camera_matrix, dist_coeffs=dist_coeffs)
 
-    # two-view triangulation in parallel
-    p = multiprocessing.Pool(multiprocessing.cpu_count() if nproc <= 0 else nproc)
-    args = [(df, P, c1, c2, reproj_th, primary_key, key_cid, key_x, key_y) for c1, c2 in itertools.combinations(cids, 2)]
-    dfs = []
-    for d in tqdm(p.imap_unordered(triangulate_wrapper, args), total=len(args), disable=not show_pbar):
-        dfs.append(d)
-    p.close()
-    p.join()
 
-    # merge results
-    X = merge(dfs, primary_key=primary_key)
+def ransac_n_trials(success_prob, inlier_ratio, *, sample_size=2):
+    """
+    Number of RANSAC trials needed so that, with probability >= `success_prob`,
+    at least one trial's random sample of `sample_size` observations is made
+    entirely of inliers.
 
-    # re-triangulation using all inliers
-    if re_triangulate:
-        X = triangulate_inliers(df, X, P, primary_key=primary_key, key_cid=key_cid, key_x=key_x, key_y=key_y)
+    N >= log(1 - success_prob) / log(1 - inlier_ratio**sample_size)
 
-    return X, df
+    Parameters
+    ----------
+    success_prob: float
+        desired probability (0, 1) of drawing at least one all-inlier sample
+    inlier_ratio: float
+        assumed probability (0, 1] that a single randomly chosen observation
+        (here: a single camera, for a given 3D point) is an inlier
+    sample_size: int
+        number of observations per trial (2 for two-view triangulation)
+
+    Returns
+    -------
+    n_trials: int
+    """
+
+    assert 0 < success_prob < 1, success_prob
+    assert 0 < inlier_ratio <= 1, inlier_ratio
+
+    if inlier_ratio >= 1:
+        return 1
+
+    n_trials = np.log(1 - success_prob) / np.log(1 - inlier_ratio**sample_size)
+    return max(1, int(np.ceil(n_trials)))
+
+
+def triangulate_ransac(df, P, *, n_trials=None, success_prob=0.99, inlier_ratio=0.5, seed=None, nproc=0, reproj_th=10, re_triangulate=True, bundle_adjustment=False, show_pbar=True, primary_key=['frame', 'label'], key_cid='camera', key_x='x', key_y='y', key_w=None, distorted=False, camera_matrix=None, dist_coeffs=None):
+    """
+    Robust n-view triangulation via RANSAC: instead of exhaustively trying every
+    camera pair like triangulate_consensus() does (an O(Nc^2) cost that becomes
+    expensive as the number of cameras grows), only a limited number of randomly
+    sampled camera pairs are tried.
+
+    For each sampled pair, triangulate() already (1) triangulates the point,
+    (2) discards it if it isn't in front of both cameras of the pair, and
+    (3) reprojects it to the remaining cameras to count reprojection-error
+    inliers. After all trials, merge() keeps -- independently for each 2D
+    point -- whichever trial produced the most inliers, and (if
+    `re_triangulate` or `bundle_adjustment`) triangulate_inliers() does the
+    final triangulation using every camera in that best inlier set. This is
+    the same "pick 2 views -> triangulate -> cheirality check -> count
+    inliers -> repeat -> keep the best inlier set -> re-triangulate with all
+    of it" procedure as triangulate_consensus(), just over a random subset of
+    pairs rather than all of them.
+
+    The number of trials can be given either directly via `n_trials`, or
+    derived from a target `success_prob` and an assumed `inlier_ratio` using
+    the standard RANSAC formula (see ransac_n_trials()). If `n_trials` is
+    given explicitly, it always takes precedence and `success_prob` /
+    `inlier_ratio` are ignored. Note that `inlier_ratio` here is a single,
+    global assumption shared by every 3D point in `df` (all trials sample
+    from the same set of camera pairs across all points), so treat it as a
+    conservative estimate of the worst-case inlier ratio among your points,
+    not a per-point guarantee.
+
+    Parameters
+    ----------
+    df: pandas.DataFrame
+        list of 2D points with columns [primary_key, key_cid, key_x, key_y]
+    P: numpy.array
+        projection matrices (Nc x 3 x 4)
+    n_trials: int or None
+        number of randomly sampled camera pairs to try. If this is >= the
+        total number of possible pairs, all pairs are used (falls back to
+        the same exhaustive behavior as triangulate_consensus()). If None
+        (default), it is computed from `success_prob` and `inlier_ratio`.
+    success_prob: float
+        used only when `n_trials` is None: desired probability (0, 1) of
+        sampling at least one all-inlier camera pair. Default 0.99.
+    inlier_ratio: float
+        used only when `n_trials` is None: assumed probability (0, 1] that a
+        randomly chosen camera observes a given 3D point as an inlier.
+        Default 0.5.
+    seed: int or None
+        seed for the random pair sampling, for reproducibility
+    nproc: int
+        number of concurrent processes
+    reproj_th: float
+        reprojection error threshold
+    re_triangulate: Bool
+        do final triangulation using identified inliers
+    bundle_adjustment: Bool
+        do bundle adjustment to minimize reprojection errors (implies re_triangulate)
+    show_pbar: Bool
+        show progress bar
+    primary_key: list of str
+        primary key columns to identify points
+    key_cid: str
+        column name of camera id
+    key_x: str
+        column name of x
+    key_y: str
+        column name of y
+    key_w: str
+        colum name of weighting factor of each 2D point for scaling its reprojection error
+    distorted: Bool
+        do undistortion before triangulation (requires camera_matrix and dist_coeffs)
+    camera_matrix: numpy.array
+        camera matrix (Nc x 3 x 3)
+    dist_coeffs: numpy.array
+        distortion coefficients (Nc x {4,5,8})
+
+    Returns
+    -------
+    X: pandas.DataFrame
+        triangulated 3D points with columns [primary_key, key_cid, key_x, key_y, X, Y, Z]
+    df: pandas.DataFrame
+        undistorted 2D points with columns [primary_key, key_cid, key_x, key_y]
+    """
+
+    if n_trials is None:
+        n_trials = ransac_n_trials(success_prob, inlier_ratio, sample_size=2)
+    assert n_trials >= 1, n_trials
+
+    cids = sorted(df[key_cid].unique())
+    all_pairs = list(itertools.combinations(cids, 2))
+
+    if n_trials >= len(all_pairs):
+        pairs = all_pairs
+    else:
+        rng = np.random.default_rng(seed)
+        idx = rng.choice(len(all_pairs), size=n_trials, replace=False)
+        pairs = [all_pairs[i] for i in idx]
+
+    return _triangulate_pairs(df, P, pairs, nproc=nproc, reproj_th=reproj_th, re_triangulate=re_triangulate,
+                               bundle_adjustment=bundle_adjustment, show_pbar=show_pbar, primary_key=primary_key,
+                               key_cid=key_cid, key_x=key_x, key_y=key_y, key_w=key_w, distorted=distorted,
+                               camera_matrix=camera_matrix, dist_coeffs=dist_coeffs)
 
 
 def main_undistort():

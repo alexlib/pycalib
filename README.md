@@ -16,6 +16,7 @@ python3 -m pip install -U pycalib-simple
 ```
 
 Or to use the latest version, specifiy the github repository as follows.
+(visit https://pypi.org/project/pycalib-simple/ to check the latest version in PyPI)
 
 ```:bash
 python3 -m pip install -U git+https://github.com/nbhr/pycalib.git
@@ -26,7 +27,7 @@ Notice that the pip installation does not include examples in [`./ipynb/`](./ipy
 
 1. **Local:** You can clone/download this repository to your local PC, and open `./ipynb/*.ipynb` files by your local Jupyter (e.g., VSCode + Jupyter plugin).
 2. **Colaboratory:** You can open each Jupyter notebook directly in Google Colaboratory by clicking the ![Open In Colab][def] buttons below.
-   - Most of them do not run properly as-is, since colab does not clone images used in the Jupyter notebooks. Please upload required files manually. (or run `!pip install` and `!git clone` at the beginning of each notebook.)
+   - Most of them do not run properly as-is, since colab does not clone image/data files used in the Jupyter notebooks. Please upload required files manually. (or run `!pip install` and `!git clone` at the beginning of each notebook.)
    - The scripts in `./tools/` are not supposed to run in Colab/Jupyter.
 
 
@@ -55,8 +56,6 @@ Notice that the pip installation does not include examples in [`./ipynb/`](./ipy
    - PnP with chessboard
 5. [Intrinsic / Extrinsic calibration with 2D-3D correspondences](./ipynb/calib2d3d.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/calib2d3d.ipynb)
    - for non-planar reference objects
-6. [3D circle estimation](./ipynb/circle3d.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/circle3d.ipynb)
-   - 3D circle center / normal estimation from its 2D projection, i.e., 2D ellipse.
 
 ### Multiple cameras
 
@@ -67,30 +66,40 @@ Notice that the pip installation does not include examples in [`./ipynb/`](./ipy
 3. [ChAruco diamond marker detection for 2D-2D correspondences](./ipynb/charuco_diamond.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/charuco_diamond.ipynb)
    - For extrinsic calibration using a ChAruco diamond marker.
    - Also can be used for PnP, i.e., extrinsic calibration w.r.t. the diamond marker
-4. [Sphere center detection for 2D-2D correspondences](./ipynb/sphere.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/sphere.ipynb)
-   - For extrinsic calibration using a ball.
-   - A color-based ball detection is provided as [`tools/detect_by_color_gui.py`](tools/detect_by_color_gui.py) and [`tools/detect_by_color.py`](tools/detect_by_color.py).  The former GUI version can be used to sample foreground and background pixel colors, and the latter can be used to process each frame.
-5. [2-view extrinsic calibration from 2D-2D correspondences](./ipynb/excalib_2d.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/excalib_2d.ipynb)
+4. [2-view extrinsic calibration from 2D-2D correspondences](./ipynb/excalib_2d.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/excalib_2d.ipynb)
    - Decomposition of the essential matrix to $R$ and $t$.
-6. [N-view registration](./ipynb/ncam_registration.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/ncam_registration.ipynb)
+5. [N-view registration](./ipynb/ncam_registration.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/ncam_registration.ipynb)
    - A linear registration of pairwise poses into a single coordinate system
-7. [N-view bundle adjustment](./ipynb/ncam_ba.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/ncam_ba.ipynb)
+6. [N-view bundle adjustment](./ipynb/ncam_ba.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/ncam_ba.ipynb)
    - A non-linear minization of reprojection errors
-   - Each camera can spesify the parameters to optimize and to share with each other
-8. [N-view time sync](./ipynb/qrtimecode.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/qrtimecode.ipynb)
+   - Each camera can specify the parameters to optimize and to share with each other
+7. [N-view time sync](./ipynb/qrtimecode.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/qrtimecode.ipynb)
    - GoPro compatible QR time sync pattern generator, detector, and offset estimator
+8. [Homography](./ipynb/homography.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/homography.ipynb)
+   - Homography from one camera plane to another
+9. [Stereo rectification](./ipynb/rectification.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/rectification.ipynb)
+   - Horizontal / vertical stereo rectification for multi-view system and triangulation in WCS
 
 ### Mirror
 
 1. [Mirror-based extrinsic camera calibration](./ipynb/mirror.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/mirror.ipynb)
    - Extrinsic calibration of a camera w.r.t. a reference object not directly visible from the camera.
-   - This is a general example and does not include a "2D point detection from mirrored images" step.
+   - This is an implementation of `Takahashi, Nobuhara and Matsuyama "A New Mirror-based Camera Pose Estimation Using an Orthogonality Constraint," CVPR 2012`.
 2. [Display-camera calibration with mirrors](./ipynb/mirror_charuco.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/mirror_charuco.ipynb)
    - How to calibrate a webcam w.r.t. a display using a ChAruCo pattern.
 
 ### 3D-3D
 
 1. [Absolute orientation (or similarity transform) between corresponding 3D points](./ipynb/absolute_orientation.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/absolute_orientation.ipynb)
+
+### Circle / Sphere
+
+1. [3D circle estimation](./ipynb/circle3d.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/circle3d.ipynb)
+   - 3D circle center / normal estimation from its 2D projection, i.e., 2D ellipse.
+2. [Sphere center estimation](./ipynb/sphere.ipynb) [![Open In Colab][def]](https://colab.research.google.com/github/nbhr/pycalib/blob/master/ipynb/sphere.ipynb)
+   - 3D sphere center estimation from its 2D projection, i.e., 2D ellipse.
+   - For extrinsic calibration using a ball.
+   - A color-based ball detection is provided as [`tools/detect_by_color_gui.py`](tools/detect_by_color_gui.py) and [`tools/detect_by_color.py`](tools/detect_by_color.py).  The former GUI version can be used to sample foreground and background pixel colors, and the latter can be used to process each frame.
 
 
 ## If you need to write your own calibration ...

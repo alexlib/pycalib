@@ -4,11 +4,32 @@ import pycalib
 from pycalib.util import transpose_to_col
 from skimage.transform import SimilarityTransform, EuclideanTransform
 
+def signed_epipolar_distance(x1h_Nx3, x2h_Nx3, F):
+    assert x1h_Nx3.shape[1] == 3
+    assert x2h_Nx3.shape[1] == 3
+    l2_3xN = F @ x1h_Nx3.T
+    den = np.linalg.norm(l2_3xN[:2,:], axis=0)
+    num = np.einsum('ni,in->n', x2h_Nx3, l2_3xN)
+    return num / den
+
+def signed_sampson_error(x1h_Nx3, x2h_Nx3, F):
+    assert x1h_Nx3.shape[1] == 3
+    assert x2h_Nx3.shape[1] == 3
+    l1_3xN = (x1h_Nx3 @ F.T).T
+    l2_3xN = F @ x1h_Nx3.T
+    num = np.einsum('ni,in->n', x2h_Nx3, l2_3xN)
+    den = np.sum(l1_3xN[:2,:]**2, axis=0) + np.sum(l2_3xN[:2,:]**2, axis=0)
+    return num / np.sqrt(den)
+
 def undistort_points(pt2d, cameraMatrix, distCoeffs, criteria=(cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 1000, 1e-8)):
     #return cv2.undistortPoints(pt2d, cameraMatrix, distCoeffs, P=cameraMatrix)
     # https://stackoverflow.com/questions/62170402/opencv-undistort-for-images-and-undistortpoints-are-inconsistent
     # https://github.com/opencv/opencv/issues/20736
-    return cv2.undistortPointsIter(pt2d, cameraMatrix, distCoeffs, np.eye(3), cameraMatrix, criteria)
+    # cv2.undistortPointsIter was removed in OpenCV 5.0; cv2.undistortPoints() gained
+    # the same `criteria` parameter, so fall back to it when the former is unavailable.
+    if hasattr(cv2, 'undistortPointsIter'):
+        return cv2.undistortPointsIter(pt2d, cameraMatrix, distCoeffs, np.eye(3), cameraMatrix, criteria)
+    return cv2.undistortPoints(pt2d, cameraMatrix, distCoeffs, R=np.eye(3), P=cameraMatrix, criteria=criteria)
 
 
 def distort_points(pt2d, cameraMatrix, distCoeffs):
@@ -495,13 +516,13 @@ class Camera:
         if f is not None:
             assert u0 is not None
             assert v0 is not None
-            __A = np.array([[f, 0, u0], [0, f, v0], [0, 0, 1]])
+            self.__A = np.array([[f, 0, u0], [0, f, v0], [0, 0, 1]])
         if A is not None:
-            __A = A
+            self.__A = A
 
     def set_d(self, *, dist_coeffs=None):
         if dist_coeffs is not None:
-            __d = dist_coeffs
+            self.__d = dist_coeffs
 
     def undistort_points(self, pt2d):
         return cv2.undistortPoints(pt2d, cameraMatrix=self.__A, distCoeffs=self.__d, P=self.__A)
