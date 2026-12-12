@@ -255,7 +255,7 @@ def bundle_adjustment(camera_params, points_3d, camera_indices, point_indices, p
     points_3d : ndarray
         M x 3 array of 3D points
     reproj : float
-        reprojection error (RMSE)
+        reprojection error (RMSE) in pixels.  The weighted RMSE sqrt(sum_i |w_i r_i|^2 / sum_i w_i^2) if `weights` is given.  `cov` is not used.
     res : OptimizeResult
         output of `scipy.optimize.least_squares()`
 
@@ -336,9 +336,11 @@ def bundle_adjustment(camera_params, points_3d, camera_indices, point_indices, p
     points_3d, n_point = x2c(res.x[n:], points_3d0, point_mask)
 
     e = reprojection_error(res.x, n_cameras, n_points, camera_indices, point_indices, points_2d, mask, point_mask, weights, None, camera_params0, points_3d0).reshape((-1, 2))
-    e = np.linalg.norm(e, axis=1)
     assert( len(e) == n_observations )
-    e = np.sqrt(np.mean(e))
+    # RMSE of the reprojection error in pixels, i.e., sqrt(sum_i |w_i r_i|^2 / sum_i w_i^2).
+    # This is the plain RMSE if all the weights are 1, and ignores the points of weight 0.
+    # `cov` is not used here so that the error is in pixels.
+    e = np.sqrt(np.sum(e**2) / np.sum(weights**2))
 
     return camera_params, points_3d, e , res
 
@@ -489,7 +491,7 @@ def excalib2_ba(p1, p2, A1, d1, A2, d2, *, verbose=0):
     x_est = np.array( [ p1, p2 ] )
 
     ## optim
-    cam_opt, X_opt, ret = bundle_adjustment(camera_params, X_est, camera_indices, point_indices, x_est.reshape((-1, 2)), mask=mask, verbose=verbose)
+    cam_opt, X_opt, _, ret = bundle_adjustment(camera_params, X_est, camera_indices, point_indices, x_est.reshape((-1, 2)), mask=mask, verbose=verbose)
 
     rmat1, tvec1, k1, d1 = decode_camera_param(cam_opt[0])
     rmat2, tvec2, k2, d2 = decode_camera_param(cam_opt[1])

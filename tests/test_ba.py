@@ -32,7 +32,11 @@ class TestPyCalibBa(unittest.TestCase):
         print(f'cost = {ret.cost}')
         print(f'reprojection error = {e}')
         self.assertLess(ret.cost, 9963)
-        self.assertLess(e, 0.7062)
+
+        # e is the RMSE, i.e., sqrt(2 * cost / N) for the linear loss without cov
+        N = len(points_2d)
+        self.assertAlmostEqual(e, np.sqrt(2 * ret.cost / N))
+        self.assertLess(e, np.sqrt(2 * 9963 / N))
 
     def test_sqrt(self):
         N = 5
