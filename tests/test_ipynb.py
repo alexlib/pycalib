@@ -6,6 +6,12 @@ import os
 import cv2
 import pycalib
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+
+# Input video of example_gopro_step1_incalib.ipynb.  It is not in the repository
+# (47 MB), so the test is skipped if it is not available locally.
+GOPRO_MP4 = os.path.join(REPO_ROOT, 'data', 'ba', 'gopro10-wide5.3k.mp4')
+
 # https://qiita.com/Syuparn/items/fbb8533e5f4fa3181ffd
 def local_chdir(func):
     def _inner(*args, **kwargs):
@@ -26,11 +32,22 @@ class TestPyCalib(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        pass
+        # Some notebooks (e.g., example_gopro_*) simply `import pycalib` as if it
+        # is installed by pip.  Let the Jupyter kernels import this working copy
+        # regardless of the current directory and of the installed pycalib.
+        cls._pythonpath = os.environ.get('PYTHONPATH')
+        os.environ['PYTHONPATH'] = os.pathsep.join(filter(None, [REPO_ROOT, cls._pythonpath]))
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._pythonpath is None:
+            del os.environ['PYTHONPATH']
+        else:
+            os.environ['PYTHONPATH'] = cls._pythonpath
 
     @local_chdir
     def run_ipynb(self, file):
-        os.chdir('./ipynb')
+        os.chdir(os.path.join(REPO_ROOT, 'ipynb'))
         with testbook(file, execute=True, timeout=600) as tb:
             pass
 
@@ -46,6 +63,7 @@ class TestPyCalib(unittest.TestCase):
     def test_charuco_diamond(self):
         self.run_ipynb('charuco_diamond.ipynb')
 
+    @unittest.skipUnless(os.path.isfile(GOPRO_MP4), f'{GOPRO_MP4} is not available')
     def test_example_gopro_step1_incalib(self):
         self.run_ipynb('example_gopro_step1_incalib.ipynb')
 
