@@ -191,7 +191,10 @@ def pose_registration_T(N, Rt_pairs, R_w2c):
     # overwrite noisy zeros in t0
     T[0:3] = 0
 
-    # fix T sign using the 1st pair
+    # fix T sign by a majority vote over all pairs
+    # (each pair votes by the sign of the inner product between the observed
+    # Tij and the estimated one)
+    vote = 0
     for (i, j), Rt in Rt_pairs.items():
         Tij = Rt[0:3,3]
 
@@ -202,11 +205,12 @@ def pose_registration_T(N, Rt_pairs, R_w2c):
 
         # compare Tij with the estimated one
         tij = - Rj @ Ri.T @ Ti + Tj
-        if tij @ Tij < 0:
-            T = -T
+        vote += np.sign(tij @ Tij)
 
-        # return immediately in the loop
-        return T, err
+    if vote < 0:
+        T = -T
+
+    return T, err
 
 
 def pose_registration(N, Rt_pairs, get_c2w=False):

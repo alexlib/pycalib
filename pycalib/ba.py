@@ -85,8 +85,8 @@ def project(points, camera_params):
     n3 = n2 * n
     kdist = (1 + k1 * n + k2 * n2 + k3 * n3) / (1 + k4 * n + k5 * n2 + k6 * n3)
     pdist = 2 * points_proj[:,0] * points_proj[:,1]
-    u = points_proj[:,0]*kdist + p1*pdist + p2*(n2+2*points_proj[:,0]**2)
-    v = points_proj[:,1]*kdist + p2*pdist + p1*(n2+2*points_proj[:,0]**2)
+    u = points_proj[:,0]*kdist + p1*pdist + p2*(n+2*points_proj[:,0]**2)
+    v = points_proj[:,1]*kdist + p2*pdist + p1*(n+2*points_proj[:,1]**2)
 
     points_proj[:, 0] = fx*u + cx
     points_proj[:, 1] = fy*v + cy

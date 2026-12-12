@@ -29,8 +29,10 @@ INSTALL_REQUIRES = [
     'matplotlib>=3.5.1',
     'numpy>=1.22.0',
     'opencv_contrib_python>=4.5.5.62',
+    'pandas>=1.4.0',
     'scikit_image>=0.19.1',
     'scipy>=1.7.3',
+    'tqdm>=4.62.0',
 ]
 
 EXTRAS_REQUIRE = {
